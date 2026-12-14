@@ -29,8 +29,9 @@ flowchart LR
   DB --> IM[Improver · daily<br/>failures grouped by theme]
   IM --> P[Proposed prompt edit<br/>citing the failing jobs]
   P --> H{Person}
-  H -->|approve| V[New prompt version]
-  H -->|reject| R[Remembered, not proposed again]
+  H -->|approve| T[Tracker ticket<br/>for the edit]
+  T -->|build it, merge| V[New prompt version]
+  H -->|reject, with a reason| R[Reason fed back to the improver]
   V --> J
   DB --> CH[Self-improvement page<br/>trends with version markers]
 ```
@@ -114,21 +115,34 @@ A scheduled job (on the [Schedules](10-scheduled-work.md) page like everything e
 2. Skips themes backed by too few failures. One bad run is noise.
 3. Drafts an edit to the prompt file behind each remaining theme. The edit is as small as the fix: usually one
    line added or corrected.
-4. Saves it as a **proposed version**, not a live one, citing the failing jobs so you can open their transcripts.
-5. Checks the list of rejected proposals first and doesn't propose the same edit again.
+4. Saves it as a **proposal**, not a live edit, citing the failing jobs so you can open their transcripts.
+5. Checks the rejected and still-pending proposals first and doesn't propose the same edit again. Each rejection
+   carries the person's reason, and the improver reads it: when the reason says the fix belongs in code, in a rubric
+   or in another file, it proposes nothing for that theme.
 
 Environment failures get one summary instead: what failed, how often, which jobs. You decide whether it's a
 ticket.
 
-The improver never edits a live prompt and never opens a PR. A person approves a proposal in the inbox, which makes
-it the live version.
+The improver never edits a live prompt and never opens a PR. A person decides each proposal in the inbox:
+
+| Status | Means |
+|---|---|
+| **Pending** | Waiting for a person. Approve files a tracker ticket for the edit; Reject asks for a reason and keeps it |
+| **Ticketed** | Approved, and its ticket is still open. Start agent puts a build job on the ticket from the inbox |
+| **Done** | Its ticket was completed or merged |
+| **Closed** | Its ticket was canceled or marked a duplicate |
+| **Rejected** | With the reason. Reopen puts it back to Pending |
+
+Each status is a tab. Ticketed, Done and Closed rows show the ticket's live tracker state, and a schedule moves a
+row when its ticket finishes or reopens. Approving twice never files a second ticket. The edit itself lands the
+normal way: a build job, a PR, the pipeline.
 
 ## The Self-improvement page
 
 | Section | Shows |
 |---|---|
 | **Trends** | Per job kind: outcome rate and pass rate per rubric over time, with a marker at each prompt version. Always shows N |
-| **Proposals** | Pending, approved and rejected edits, each with its diff and the jobs behind it |
+| **Proposals** | Pending, Ticketed, Done, Closed and Rejected tabs, each edit with its diff, the jobs behind it and, once ticketed, its ticket's state |
 | **Failure themes** | Failed grades grouped by theme, with links to the jobs |
 | **Grader runs** | What was graded, how many jobs, and what it cost |
 | **Judge agreement** | How often people marked a grade wrong, per rubric |
@@ -152,17 +166,21 @@ rubric before trusting its trend.
 - An ended job gets its facts immediately and its grades within minutes; each grade stores its rubric version.
 - A job that failed because its sandbox didn't boot is graded with blame `environment`, and the improver doesn't
   propose a prompt edit for it.
-- The improver's proposal cites real failing jobs and opens as a diff. Approving it makes it live; rejecting it
-  means the next day's run doesn't propose it again.
-- The trend chart shows a marker at the version the approval created.
+- The improver's proposal cites real failing jobs and opens as a diff. Approving it files one ticket, even when
+  clicked twice. Rejecting it without a reason is refused; with one, the next day's run doesn't propose it again and
+  sees the reason.
+- A proposal whose ticket is completed moves to Done, and back to Ticketed if the ticket reopens.
+- The trend chart shows a marker at the version the merged edit created.
 - Marking a grade wrong shows up in judge agreement for that rubric.
 
 ## What I used
 
-- The grader and the improver are ordinary console jobs on the same subscription. Their prompts are
+- The grader and the improver run on the console's schedules and the same subscription. Their prompts are
   [`prompts/grader.md`](../prompts/grader.md), the rubrics in [`prompts/graders/`](../prompts/graders/), and
   [`prompts/improver.md`](../prompts/improver.md).
 - The grader reads a compacted transcript (messages, tool calls with their results trimmed, the outcome), not the
   raw event log. One run grades all of a job's rubrics, which costs far less than one run per rubric.
-- Scores, facts and proposals are tables in the console's SQLite DB. Proposals reuse the prompt-version table with
-  a `proposed` status.
+- Scores, facts and proposals are tables in the console's SQLite DB.
+- My grader and improver are one-shot model calls on a cheaper model, not agent jobs. The grader returns a JSON
+  array of grades; the improver gets one theme at a time and returns one proposal (or a skip) as JSON. The
+  `propose_prompt_edit` tool in the improver template is the agent version, which I haven't built.

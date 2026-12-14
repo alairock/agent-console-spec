@@ -11,7 +11,7 @@ flowchart LR
   P1 --> P2["2. Console POC<br/>go / no-go"]
   P2 --> P3["3. Build jobs in sandboxes<br/>+ tracker bookkeeping"]
   P3 --> P4["4. Deploy the console<br/>to its own host"]
-  P4 --> P5["5. Gate, reviewers, approver<br/>auto-merge off"]
+  P4 --> P5["5. Gate, reviewers, approver,<br/>stop rules"]
   P5 --> P6["6. Context for agents:<br/>chat, errors, prod snapshots, experts"]
   P6 --> P7["7. Splitting, sweeper,<br/>policy watch"]
   P7 --> P8["8. More than one person"]
@@ -84,13 +84,16 @@ See [The pipeline](03-pipeline.md). Build them in this order, each on top of the
   the caps land in Needs Human.
 - [ ] **Reviewers.** One prompt per lens, run as subagents after a green gate. `report_review` is refused outside the
   review stage. Changes go back to the builder and through the gate again.
-- [ ] **Approver, with auto-merge off.** The policy in code, then the model. Every ticket lands in To Review with the
-  approver's view on its PR.
-- [ ] **Merge and deploy watch.** Turn auto-merge on for one test repo and merge one low-risk change end to end. A
-  red deploy turns the repo back off.
+- [ ] **Approver, merging nothing yet.** The stop rules in code ([what stops an auto-merge](11-security-and-billing.md#what-stops-an-auto-merge)),
+  then the model. Every ticket lands in To Review with the approver's view on its PR.
+- [ ] **Merge and deploy watch.** Merge one low-risk change end to end on a test repo. A red deploy pauses all
+  auto-merge until an admin resumes it.
+- [ ] **Closing.** A merge moves the ticket to Merged, not Done. The close check asks "can we close this ticket?"
+  once the deploy is out, and a ticket with an after-merge production step goes to a person.
 
-Leave auto-merge off for your real repos at the end of this phase. Read the approver's comments for a few weeks.
-Turn a repo on when you'd have merged what it said to merge.
+Read the approver's comments for a few weeks before you let it merge into your real repos. I started with per-repo
+switches and a risk limit, and later replaced both with the six stop rules: they hold only what a revert can't fix,
+and everything else merges once CI, the reviewers and the approver agree.
 
 ### 6. Context for agents
 
@@ -108,7 +111,8 @@ Owners, per-person subscriptions and connections, the setup gate. See [The human
 
 ### 9. Scheduled work
 
-Intake reviews for PRs a person opened (the same reviewers, once their CI is green), the daily error sweep, and
+Intake reviews for PRs a person opened (the same reviewers, once their CI is green, then the approver; later the
+console's small follow-up fixes and re-reviews on new commits), the close check, the daily error sweep, and
 anything you were doing with separate scheduled agents. Each becomes a job kind with the same sandbox, tools and
 outcomes. Add the Schedules page so it all stays visible.
 
@@ -134,7 +138,9 @@ I built most of this with agents, and the same rules apply:
 | Lesson | What happened |
 |---|---|
 | **Start with experts and the writing rules, not add them later** | Early results were long, hedged, and parked on "a person must decide". Experts, the tldr/ask format and the "before you report" self-check fixed more than any model change. |
-| **Put the strongest model on intake and the reviewers** | Intake is mostly judgment, and a weak reviewer sends good code back. A cheap model in either place makes everything downstream worse. |
+| **Put the strongest model on intake and the judgment-heavy reviewers** | Intake is mostly judgment, and a weak reviewer sends good code back. I keep the strongest model on intake, the builder, the code and domain reviewers and the approver. The security, data and product lenses do fine on a cheaper one, which cut usage. |
+| **Make an agent call its outcome tool, and make it say what it didn't check** | Builders opened PRs and ended without reporting, or said "rest unchanged" in a later report. Every report now stands alone and ends with a Not verified list. |
+| **Expect rate limits once several things poll the code host** | The console, the agents and people shared one budget. A read-only app for the console's reads, cached reads, and steps that wait out a limit instead of failing fixed it. |
 | **CI is the test runner, not the sandbox** | Full suites in a sandbox were slow and hit tool timeouts. The builder runs only the tests it touched, pushes early, and lets the gate read CI. |
 | **Let code read CI** | An agent watching its own CI will sometimes call a red run green, or stop watching. A tick in the console can't. |
 | **Advance epics on Done, not To Review** | Children have to build on *merged* work, or the next child starts from a branch without its predecessor. |

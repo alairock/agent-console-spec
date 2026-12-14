@@ -69,6 +69,17 @@ interface Sandboxes {
   copyOut(name, path) / copyIn(name, path)               // session files for parking
 }
 
+// Repos, PRs, CI.
+interface CodeHost {
+  pr(repo, n): Pr                            // head commit, base branch, draft, mergeable (true | false | unknown)
+  checks(sha): Check[]                       // CI and deploy checks on one commit, with log tails for failures
+  files(repo, n): ChangedFile[]              // path, previous path, status, patch (may be missing on big diffs)
+  compare(repo, base, head): Diff
+  comment(repo, n, markdown): void
+  merge(repo, n, sha): void                  // only at the commit that was checked; fails if the head moved
+  labels(repo, n): string[]
+}
+
 // How the agent process is started.
 interface Transport {
   executable(job): string     // what the SDK spawns (a local binary, or a wrapper that ssh's into the sandbox)
@@ -77,7 +88,7 @@ interface Transport {
 }
 ```
 
-**What I used:** Linear for `Tracker`, exe.dev VMs for `Sandboxes`, and a generated ssh wrapper for `Transport`
+**What I used:** Linear for `Tracker`, GitHub for `CodeHost`, exe.dev VMs for `Sandboxes`, and a generated ssh wrapper for `Transport`
 (see [Sandboxes](06-sandboxes.md)). The runtime is Claude Code driven through the Claude Agent SDK's `query()` in
 streaming-input mode, which gives the console a live message stream, mid-run user messages, interrupts and a
 permission callback. Any runtime with those four features fits.
@@ -108,10 +119,12 @@ sequenceDiagram
     C->>S: Red: the failing log. Green: run the reviewers
     S->>C: report_review, one per lens
   end
-  C->>C: Approver: policy in code, then a model
+  C->>C: Approver: policy and stop rules in code, then a model
   C->>G: Merge if allowed, else comment the reasons
-  C->>T: Signed comment, move to Done or To Review
+  C->>T: Signed comment, move to Merged or To Review
   C->>S: Tag job-ended, delete
+  C->>G: Watch the deploy
+  C->>T: Close check: Done, or Needs Human with what's left
 ```
 
 ## Where state lives
@@ -127,6 +140,16 @@ The console stores as little as possible. Everything a person would look for els
 | Per-person credentials | Credential proxy where possible, else console DB | See [Security](11-security-and-billing.md) |
 | Secrets for the console itself | One env file, mode 600 | Never inherited by jobs |
 
+## Who acts as whom on the code host
+
+The console reads the code host constantly: CI polls, the approver, PR lists. Give those reads their own
+**read-only identity**, separate from the identity that writes (approver reviews, merges). Track the rate-limit
+budget the code host reports for each identity, send conditional requests so unchanged answers are cheap, and pause
+background polls when a budget runs low. A rate limit or outage should make a step wait and retry with backoff, not
+fail the job; after a cap (8 tries or 2 hours in my build) the job goes to a person.
+
+**What I used:** a read-only GitHub App for the console's reads, and the admin's own token for its writes.
+
 Back up the DB and the session folder nightly. Losing them loses transcripts and in-flight bookkeeping, but not
 the work, which is in the tracker and on branches.
 
@@ -139,7 +162,11 @@ You don't have to follow this, but these boundaries kept the code easy to change
 | `server` | Wiring from env: clients, manager, listeners, schedule registry |
 | `app` | HTTP routes and SSE |
 | `manager` | Job lifecycle, tool handlers, outcomes, the pipeline's stages, epics, umbrellas, parking |
-| `approver` | The merge policy in code and picking review lenses from the changed paths |
+| `approver` | The merge policy and stop rules in code, and picking review lenses from the changed paths |
+| `migration-check` | Reading a new migration and passing only what it can prove is additive; everything else holds |
+| `closer` | The close check: when a merged ticket may leave Merged |
+| `needs-you` | The person's card: what it is, why it waits, the buttons, and acting on a press |
+| `codehost-backoff` | Waiting and retrying on rate limits and outages |
 | `outcome` | The tool definitions the agent sees (one MCP server, in process) |
 | `transport` | Local and remote process start |
 | `sandboxes` | Clone, tag, delete, copy |
@@ -151,7 +178,8 @@ You don't have to follow this, but these boundaries kept the code easy to change
 ## Acceptance checks
 
 - A tracker move into an agent column produces exactly one job, even if the webhook is delivered twice.
-- With auto-merge off, no code path merges a PR, whatever the approver model answers.
+- While auto-merge is paused, no code path merges a PR, whatever the approver model answers.
+- A change to a stop rule's code is itself held by the "how code ships" rule.
 - A job's whole transcript can be replayed from the event log alone after a console restart.
 - Replacing the `Sandboxes` implementation with a local "run in a temp dir" stub runs the same job end to end.
 - No job process can read the console's env file or DB.

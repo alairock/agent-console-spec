@@ -28,6 +28,9 @@ permission flow.
 |---|---|---|
 | `report_outcome` | every job | The result. The console applies it after the turn ends; `to_review` submits the PRs to the gate |
 | `report_review` | reviewer subagents in a build or review job | One lens's verdict and findings. Refused outside the review stage. See [The pipeline](03-pipeline.md#contract) |
+| `shape_round` | intake, while shaping | Ask the person one round of 1–12 numbered questions, each with a recommended answer. The console numbers them and parks the job until the person answers. Refused while a round or proposal is open |
+| `shape_ready` | intake, while shaping | Propose the whole new ticket description, ending in a `## Decisions` section, plus the glossary terms and ADRs the build adds, and the builder's brief. Refused while a round is open, and if the ticket changed since intake read it (the agent gets the new text) |
+| `plan_to_review`, `report_plan_review` | plan reviewer subagent only | Read intake's plan exactly as it will be filed; then give one verdict: `approve`, `fix` (with the whole corrected plan) or `reject` |
 | `report_wip` | every sandboxed job | When asked to park: the branches it pushed, which the console verifies |
 | `attach_screenshots` | every job | Upload proof to the ticket now (follow-up chats); at the end use `report_outcome.screenshots` |
 | `tracker_issue` | every job | Read another ticket: description, comments, children, links |
@@ -35,15 +38,17 @@ permission flow.
 | `tracker_search` | every job | Find tickets in one call: text, state, label, assignee, project, updated since. Read-only |
 | `create_ticket` | most jobs | File a follow-up or found bug. Lands in Backlog, assigned to the owner, linked as related, max 10 per job |
 | `update_ticket` | most jobs | Comment on, edit or move *another* ticket. Agent columns only after a person wrote in the chat |
+| `update_ticket_relations` | most jobs | Add or remove blocks, blocked-by and related links, and set or clear a parent. Max 20 changes per job, all checked before any write. No state field, so it never starts an agent. Won't change the job's own parent, or re-parent a ticket inside a running epic or umbrella |
 | `start_sub_issues` | build | A person in the chat asks to build a ticket that has sub-issues: start them as an epic (the same as approving its plan). Refused until a person has written in the chat; the chat then becomes the epic's coordinator |
 | `message_ticket` | build, within one epic | Message the parent's or a sibling's chat. A finished chat resumes for one turn to answer. Capped per job; shows in both chats |
 | `epic_status` | build, within one epic | Every sub-issue's order, state, newest job, outcome and PRs. Read-only |
 | `chat_search`, `chat_thread` | every job | Read team chat for context. Never DMs, always logged |
 | `errors_list`, `error_issue` | every job | Read the error tracker (stack, breadcrumbs, tags) |
 | `error_resolve`, `file_error_ticket` | error sweep only | See [Scheduled work](10-scheduled-work.md) |
-| `start_app` | build | Bring the stack up on demand on the job's own sandbox |
-| `load_snapshot`, `fetch_prod_documents` | build | Scrubbed prod data, capped. **Needs a person's approval** |
-| `prod_query` | build | One read-only SQL query against production. **Needs a person's approval** |
+| `start_app` | build | Bring the stack up on demand on the job's own sandbox. Returns a test login that was just proven to work |
+| `lab_login` | build | A test login for the app on this sandbox, checked against the running API. Repairs what stops a login first. See [Sandboxes](06-sandboxes.md#the-test-login) |
+| `load_snapshot`, `fetch_prod_documents` | build | Scrubbed prod data, capped. **Needs a person's approval** (recommended; not in my build yet, see below) |
+| `prod_query` | build | One read-only SQL query against production. **Needs a person's approval**. Not in my build yet |
 | `propose_prompt_edit` | improver only | Save a *proposed* prompt version citing the failing jobs. Never live until a person approves. See [Self-improvement](13-self-improvement.md) |
 
 ### `report_outcome`
@@ -55,8 +60,11 @@ report_outcome({
   ask?: string,          // ≤300 chars, only if a person is needed: ONE yes/no question + your recommendation + cost/risk
   summary: string,       // markdown details, folded under "Details" in the comment
   pr_urls?: string[],                                  // to_review: the PRs the gate checks
-  risk?: 'low' | 'medium' | 'high',                    // build, to_review: the approver's policy reads it; never below intake's
-  reviewers?: ('security'|'data'|'product'|'domain')[], // build, to_review: lenses on top of code review
+  risk?: 'low' | 'medium' | 'high',                    // build, to_review: what can go wrong in prod; information for the approver
+  risk_evidence?: string,                              // to_review: required to rate lower than intake did
+  reviewers?: ('security'|'data'|'product'|'domain')[], // build, to_review: lenses on top of code review; a builder adds, never drops
+  prod_step?: { kind: 'before_merge' | 'after_merge', commands: string[] } | null,  // to_review: commands a person runs in prod
+  records_worse?: number | null,                        // to_review, only when a rule that scores results changed (see below)
   screenshots?: string[],                              // ≤8 absolute paths in the sandbox, uploaded to the ticket
   sub_issues?: { title, description }[],               // plan_review: one per PR
   children?: { id, route: 'agent'|'agent_draft'|'human', reason }[],  // umbrella: exactly one per listed sub-issue
@@ -73,12 +81,29 @@ Rules the console enforces:
 - `build` hands the ticket to the builder: the summary is its brief (see [The pipeline](03-pipeline.md#builder)).
 - `to_review` needs `pr_urls` and `risk`. It moves the job to the gate and the run stays up (see
   [The pipeline](03-pipeline.md)).
+- **Risk can go down only with evidence.** A builder may rate lower than intake only by saying what it measured in
+  `risk_evidence` (for example, "0 rows change on the snapshot: <query>"). Without it the console keeps intake's
+  rating, and the approver checks the evidence against the diff. Risk is information for the approver, not a hold.
+- **`prod_step`** names commands a person must run in production. `before_merge` holds the merge until a person acts.
+  `after_merge` lets it merge, then keeps the ticket open with the commands in a comment until a person runs them.
+- **`records_worse`** is how many customer-facing results get worse, measured on a production snapshot. Report it when
+  the change touches the rules that score results. Over a threshold you choose (mine: 10), or `null` because it
+  couldn't be measured, holds a merge into main for a person. Name it after your own domain.
+- **Shaping limits the outcomes.** Once intake has shaped (asked a round, or the ticket asked for shaping), `build` is
+  refused: only a person's Start build leaves shaping (see [Shaping](03-pipeline.md)). A new epic's `plan_review` is
+  refused until intake has asked at least one round and the plan has a `## Decisions` section.
+- An epic's coordinator chat can't report an outcome at all. Its parent moves with the epic, not with the chat.
 - `attempt_failed` increments `attempts`. Below 3, the console tells the agent to start a fresh attempt. At 3
   it applies `needs_human`.
 - The comment the console posts is: tldr, then the ask (if any) in bold, then `<details>` with the summary, then
   PR links and screenshots, then the signature line.
 
 ### Production tools need a person
+
+> **Not in my build yet.** This section is the design I recommend. In my console every console tool is auto-approved,
+> including the two snapshot tools, which instead require a reason, are capped, and are listed on a Snapshots page.
+> `prod_query` and the `prod_access` log don't exist yet. Build this gate before any tool that reads production
+> directly.
 
 Each console tool is declared `prod: true` or not. The permission callback auto-allows the console's own tools
 **unless** they're `prod: true`. Those fall through to the same approval path as any other tool, so the job goes to
@@ -114,14 +139,28 @@ gate means nothing.
 ```mermaid
 flowchart LR
   C[common.md<br/>hard rules · CI as test runner · tools<br/>experts · before-you-report · writing rules] --> SYS
-  K[kind.md<br/>build · review · test · error-sweep] --> SYS
-  A["add-ons<br/>umbrella sort, epic-child, epic-final<br/>({{base_branch}})"] -.-> SYS
+  K[kind.md<br/>intake · builder · review · conflict<br/>test · error-sweep] --> SYS
+  A["add-ons<br/>shaping ({{shape}} mode), umbrella sort,<br/>epic-child, epic-final ({{base_branch}})"] -.-> SYS
   R["repo list line<br/>(repos sandboxes can reach)"] --> SYS
   SYS[System prompt] --> AG[Agent]
   T[Ticket: title, description,<br/>comments with authors,<br/>handoff notes] --> FM[First user message] --> AG
   E[experts/*.md + experts/common.md] --> SUB[SDK subagents] --> AG
   RV[reviewers/*.md<br/>one lens each] --> SUB
+  PR[plan-reviewer.md] --> SUB
 ```
+
+- **Shaping is an add-on to intake.** [`prompts/shaping.md`](../prompts/shaping.md) goes on a build job's intake only
+  (not an umbrella sort, not an epic's final check), with the mode filled in. In `shape` mode intake interviews the
+  person and uses experts only to form its recommendations. In `standard` mode experts decide first, and only a
+  question an expert escalates becomes a round. A new epic is shaped first in either mode.
+- **The plan reviewer is a subagent.** When intake reports a multi-PR plan, the console has intake start
+  [`prompts/plan-reviewer.md`](../prompts/plan-reviewer.md) before anything is filed. It reads the plan, the ticket
+  and the code, and approves, fixes or rejects it (see [Epics and umbrellas](08-epics-and-umbrellas.md)).
+- **A conflict job has its own kind.** When a person clicks Merge and the code host refuses because of a conflict,
+  [`prompts/conflict.md`](../prompts/conflict.md) merges the base in (never a rebase), pushes, and starts the code
+  reviewer. It changes nothing else in the PR.
+- **The close check is a prompt too.** [`prompts/closer.md`](../prompts/closer.md) answers "can we close this
+  ticket?" once its PRs are merged and deployed.
 
 - **Frontmatter** on each kind sets `model` (build, reviewers, the approver and experts on the strongest model;
   summaries on a small one) and `disallowedTools` (the umbrella sort and error-sweep can't edit files, review can't
@@ -157,7 +196,7 @@ flowchart TD
   W --> E6[architecture-expert]
   E1 & E2 & E3 & E4 & E5 & E6 --> A["Decision · Confidence · Why<br/>Reversible · Escalate: yes|no"]
   A -->|no| K[Agent follows it, keeps working,<br/>lists it under Decided by experts]
-  A -->|yes| H[needs_human with the expert's<br/>recommendation as the ask]
+  A -->|yes| H[In intake: a shaping round for the person.<br/>Later: needs_human. Either way the<br/>expert's answer is the recommendation]
 ```
 
 **Contract.** Experts are read-only subagents (reading code, docs, tickets and chat; no edits, no writes) run on the
@@ -200,3 +239,9 @@ them.
 - A build job's intake on a vague ticket shows at least one expert consultation and a **Decided by experts** list, and
   its `ask` (if any) is a single yes/no question.
 - Every chat read and prod-data call appears as a visible line in the job's transcript.
+- After a shaping round, intake's `report_outcome build` is refused. A new epic's `plan_review` with no round first is
+  refused, and nothing moves in the tracker.
+- A builder that lowers intake's risk without `risk_evidence` keeps intake's rating.
+- `update_ticket_relations` with one bad id in a batch writes nothing.
+
+(The first three checks cover the production gate, which isn't in my build yet.)

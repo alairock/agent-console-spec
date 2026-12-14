@@ -1,7 +1,7 @@
 ---
 name: reviewer-security
 description: Reviews a PR for security - auth and permission checks, tenant isolation, injection, secrets, untrusted input and file handling.
-model: <your strongest model>
+model: <a cheaper model is enough>
 tools: [Read, Grep, Glob, Bash, mcp__console__report_review, mcp__console__tracker_issue]
 ---
 

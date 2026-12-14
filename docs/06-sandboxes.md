@@ -24,7 +24,7 @@ runs an agent on its own machine.
 | The app stack | DB, queues, workers, API, frontend, started the same way as on a laptop, with hot reload |
 | Seed data | a scrubbed copy of production (people, emails, phones and message bodies removed) |
 | Headless browser | driven by the agent through a DevTools MCP server |
-| A test login | a throwaway user in the VM's own DB, credentials in a file in the home dir |
+| A test login | a throwaway user in the VM's own DB. The agent gets it from a tool that proves it works (see [The test login](#the-test-login)) |
 | Agent settings | the repos' own skills, subagents and project instructions load as usual |
 | Tool permissions | safe tools pre-allowed; dangerous commands denied (pushing to main, prod access, full test suites) |
 | Credentials | none on disk. Code host, email, cloud storage go through the sandbox provider's auth proxies |
@@ -60,6 +60,26 @@ prove a visual fix, it calls a `start_app` tool that brings the stack up in a fe
 job keeps its context: the agent that looked at the bug is the one that fixes it.
 
 A ticket in Agent Lab starts with the stack already up, for when you know it needs the running app.
+
+### The test login
+
+A test login that sits in a file goes stale. The template drifts behind the app, the user goes missing after a
+snapshot load, or password login gets switched off. Then the agent burns its turn on a login page. So the agent never
+reads a file. It calls a `lab_login` tool, which:
+
+- makes a fresh throwaway user when the old one is missing, stale or inactive;
+- turns password login on for the test domain, and restarts the app if that changed;
+- logs in against the running API, and returns the login only once that worked, or the exact reason it failed.
+
+`start_app` and `load_snapshot` end the same way, so they also return a login that works. The password never goes in
+the job log.
+
+### Parked jobs come back on a new sandbox
+
+A job that parks (waiting on a person's answer while shaping, or on the code host, see [Jobs](05-jobs.md)) keeps its
+agent session but loses its VM. When it resumes, it runs on a fresh clone. Anything it set up on the old sandbox,
+such as a loaded snapshot or a running stack, is gone. The resume message names the branches to check out, and the
+shaping prompt tells the agent to load the snapshot again if it still needs it.
 
 ### Delete safety
 
@@ -122,10 +142,18 @@ When a bug lives in production data, the agent needs that data without touching 
 - Prompts forbid browsing and forbid pasting personal data into PRs or tickets. Screenshots go on the ticket,
   never in the PR.
 
+> **Not in my build yet.** I recommend `prod_query`, a person approving every call, and the Production access log,
+> but my console doesn't have them yet. In mine, `load_snapshot` and `fetch_prod_documents` are auto-approved like
+> every console tool. Each needs a reason and is capped, and a Snapshots page lists every snapshot and document copy
+> with who asked, the job, the reason and the result. Build the approval gate before you add any tool that reads
+> production directly.
+
 ## Acceptance checks
 
 - A clone boots to a ready stack (health endpoint 200, frontend responds) in the time you measured and wrote down.
 - Headless Chrome on a clone loads the app and logs in with the test user.
+- With the test user deleted from the DB, `lab_login` makes a new one and returns a login that works. With password
+  login switched off, it turns it back on and restarts the app first.
 - Two build jobs with the stack up run at once without seeing each other's data.
 - After a job ends, its VM is gone and the template and the console's VM are untouched.
 - Asking the delete function for a VM without the job's tag, or for the template by name, refuses.

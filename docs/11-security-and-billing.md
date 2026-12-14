@@ -10,8 +10,9 @@ privileged system whose blast radius you design on purpose.
 | The console and its secrets | An agent (prompt-injected by a ticket, comment or web page) reaching them | Agents never run on the console host. Each job runs in its own sandbox. Job processes never inherit the console's secrets |
 | Production data | An agent writing to or deleting it | No prod credentials anywhere an agent runs. Prod data reaches agents only through console tools (scrubbed snapshots, capped document copies, read-only queries), and every such call waits for a person |
 | Production reads | Nobody knowing what was read, or why | An append-only Production access log: what ran, the agent's reason, who approved it, what came back |
-| Main branch | An agent merging bad code | Agents can't merge. They open PRs. Only the console merges, and only when a policy in code allows it: auto-merge on for that repo, risk within its limit, every reviewer passed, no reserved path, under the daily cap |
-| Production, through a merge | A bad auto-merge deploying | Auto-merge is off until a person turns it on per repo. The console watches the deploy, and a red one turns that repo's auto-merge back off |
+| Main branch | An agent merging bad code | Agents can't merge. They open PRs. Only the console merges, and only when the stop rules in code allow it: CI green, every reviewer passed, under the daily cap, not paused, and none of the six things a revert can't fix (below). Then the approver model must also say merge |
+| Production, through a merge | A bad auto-merge deploying | A merge to main is a deploy, so the stop rules hold exactly what a revert can't undo. The console watches the deploy, and a red one pauses all auto-merge until an admin resumes it |
+| Your code-host rate limit | The console's polling starving people and agents | The console reads through its own read-only app identity, so its polling has its own budget. Background polls pause when the budget runs low. A rate limit or outage makes a pipeline step wait and retry, never fail |
 | The UI | Anyone on the internet | A login proxy in front, plus an email allowlist. The UI port is never public |
 | Webhooks | Forged events starting jobs | One public port serving only signed hooks (HMAC over the raw body, 1 MiB cap). Everything else returns 404 |
 | People's credentials | Leaking from sandboxes, or one person acting as another | Tokens go to sandboxes per call over stdin and are never written to disk. Third-party tokens sit behind a credential proxy, and the console holds only the proxy URL. Each job writes as its owner |
@@ -52,7 +53,9 @@ flowchart LR
 | write production data | write the analysis and a draft migration for a person | No credentials; prompt |
 | read production without a person saying yes | ask through a prod tool, with a reason | Prod tools are never auto-approved; the approver is recorded |
 | run paid or expensive jobs (benchmarks, bulk model calls) | stop and ask | Prompt; disallowed tools where you can name them |
-| change auth, permissions or billing without a person | rate the risk high and add the security reviewer | Intake rules; reserved paths keep those changes out of auto-merge; expert escalation rules |
+| change auth, permissions or billing without a person | rate the risk high and add the security reviewer | Intake rules; the stop rules keep those changes out of auto-merge; expert escalation rules |
+| change how code ships (CI, deploy setup, the console's own merge rules) without a person | open the PR like any other | Stop rule 5. Only a dependency bot's pure version-pin bump, with only the bot's own verified commits, is waived |
+| run a production step hidden in a merge | name the commands in `prod_step` | `before_merge` holds the merge; `after_merge` sends the ticket to a person after the deploy |
 | keep going after 3 failed fix attempts | stop and summarize what they tried | Console counts attempts |
 | say "done" without proof | attach tests and before/after; CI is read on the latest commit | The gate; reviewers |
 | put tickets into agent columns | file in Backlog | Tool refuses |
@@ -61,6 +64,35 @@ flowchart LR
 
 The template's agent settings pre-allow the tools jobs need and deny dangerous commands. Anything else still asks
 in the UI, because jobs run in the runtime's normal permission mode.
+
+## What stops an auto-merge
+
+The risk rating is information for the approver, not a hold. What holds a merge is a short list of things a revert
+can't fix, checked in code on a fresh read of the PR. Any one sends the PR to a person:
+
+1. **Data a revert can't take back.** A migration that drops, rewrites or backfills. A checker reads each new
+   migration and passes only what's plainly additive: a new table and its indexes, a nullable column or one with a
+   constant default, a concurrent index build, and a downgrade that drops only what the upgrade created. Anything it
+   can't read holds.
+2. **Messages and billing.** Billing paths in code. Who gets customer messages, when, and what they ask is the
+   approver model's check, because no path names it.
+3. **Widened access.** Auth, permission, session or token paths, tenant-scoping lines, a migration that grants a
+   permission, and route or middleware changes other than a new route with the standard guards.
+4. **Statuses getting worse.** A change to the rules that decide a record's status, when the builder's measured
+   records-made-worse count is over a threshold (I use 10) or wasn't measured.
+5. **How code ships.** CI config, deploy config, container files, and in the console's own repo the approver, the
+   policy, the migration checker, the closer and the code that carries a PR to them.
+6. **A prod step before merging.** A `prod_step` of kind `before_merge`.
+
+These apply to PRs into main only. Every repo deploys only from main, so a PR into an epic's feature branch merges
+itself once CI and the reviewers pass, and the epic's final PR into main is where the rules bite. Settings shows the
+six items read-only; there is no per-repo switch.
+
+**Anyone signed in can act on a card.** When a job waits on a person, one card in its chat offers the choices (Merge,
+Send back, Hold, Close, Retry…). Any console member may press them, and a merge runs as the person who clicked,
+through their own code-host connection. Merging into main asks for a confirming second click. A card whose PR head
+moved since the verdict goes stale and disables its buttons. Only Resume auto-merge, after a red deploy, needs an
+admin.
 
 ## Known weak points (design tradeoffs to decide on)
 
@@ -74,8 +106,15 @@ Be honest about these in your own version:
   with the same care.
 - **Branch pushes from sandboxes may go through one shared bot identity**, even when tracker writes go out as
   the owner.
-- **The console's code-host identity can merge to main.** It needs to, for auto-merge. Keep the policy in code, not
-  in a prompt; keep the reserved paths broad; and keep the global switch where an admin can reach it fast.
+- **The console's code-host identity can merge to main.** It needs to, for auto-merge. Split it: the console's own
+  reads (CI polls, PR lists, the approver's reads) go through a read-only app, and only writes (the approver's
+  override review, merges) use the write identity. Keep the stop rules in code, not in a prompt, and treat the files
+  that enforce them as stop rule 5. A red deploy pauses everything until an admin resumes.
+- **Anyone signed in can merge from a card.** The console's allowlist is also your merge allowlist, limited only by
+  each person's own write access on the code host. A merge is only as careful as the person clicking.
+- **The code host's rate limit is shared.** If the console, the agents and people's own CLIs act as one user, they
+  share one budget. A rate limit or outage makes the step wait (backing off up to about 2 hours, 8 tries) and then
+  hands the job to a person, rather than reading a failed call as "no PRs" or "CI pending".
 - **The webhook trusts the relay's view of "who moved it".** The console re-reads the tracker's history to
   attribute ownership, rather than trusting the payload.
 
@@ -130,3 +169,8 @@ Message, stop and approve return 409 ("steer it in the vendor UI").
 - `env` inside a running job shows no console secrets and no tracker/chat tokens.
 - In fallback mode, no sandbox is ever provisioned, and a redelivered tracker event for a routine's ticket is a
   duplicate.
+- A PR into main with a migration that drops a column is held, with that reason, even when every reviewer passed and
+  the approver said merge. The same change into a feature branch merges.
+- After a red deploy, no PR auto-merges until an admin presses Resume; a non-admin gets 403.
+- A dependency-bot PR that also edits a line that isn't a version pin keeps the CI-setup hold.
+- A rate-limited code-host read during the gate leaves the job waiting with a retry time, not failed.
