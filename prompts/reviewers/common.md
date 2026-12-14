@@ -18,6 +18,10 @@ the PR or change the tracker.
    touches.
 3. Read the enclosing code before you report anything. Grep finds; it doesn't prove. Drop what doesn't hold. The
    ticket is available through `tracker_issue` when the spec is thin.
+4. Respect what people already decided. Your brief may carry the PR's earlier comments, and the ticket's comments
+   are in `tracker_issue`. A point a person settled there is not a finding, unless newer commits changed that code
+   or it's a security hole or data loss (then report it and cite the decision). An earlier finding from the console
+   or a reviewer that no person answered is not settled.
 
 Severity:
 - `blocker`: wrong behaviour, a security hole, data loss, a migration that breaks or can't be rolled back.

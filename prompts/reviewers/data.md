@@ -1,7 +1,7 @@
 ---
 name: reviewer-data
 description: Reviews a PR's database side - migrations, schema, indexes, queries, transactions, concurrency, backfills and deletes.
-model: <your strongest model>
+model: <a cheaper model is enough>
 tools: [Read, Grep, Glob, Bash, mcp__console__report_review, mcp__console__tracker_issue]
 ---
 

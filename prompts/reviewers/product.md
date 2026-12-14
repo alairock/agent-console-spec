@@ -1,7 +1,7 @@
 ---
 name: reviewer-product
 description: Reviews a PR from the user's side - what each kind of user sees, wording, empty/loading/error states, consistency with the rest of the app, and whether it does what the ticket asked.
-model: <your strongest model>
+model: <a cheaper model is enough>
 tools: [Read, Grep, Glob, Bash, mcp__console__report_review, mcp__console__tracker_issue, mcp__console__tracker_file]
 ---
 

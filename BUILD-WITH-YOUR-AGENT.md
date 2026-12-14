@@ -23,13 +23,16 @@ Process
 - Which tickets do I want agents to take: bugs only, features, reviews, error-tracker issues?
 - What's risky for us (prod data, auth, billing, paid model runs, anything else)? Agents will stop and ask on these.
 - Who reviews and merges? Who answers domain questions today, and what do they usually get asked?
-- Does a merge to main deploy to production? Which repos, if any, may an approver merge on its own later, and up to
-  what risk? Which paths must always go to a person (migrations, auth, billing, infrastructure, anything else)?
+- Does a merge to main deploy to production? What can't a revert fix for us (data changes, customer messages,
+  billing, widened access, records whose status gets worse, CI and deploy setup, production steps)? Those become the
+  stop rules that hold an auto-merge for a person; everything else may merge once CI, reviewers and the approver agree.
+- Do we use a dependency bot? May its pure version-pin bumps auto-merge, and what cooldown does it use?
 - Which review lenses matter here (code, security, data, product, our domain), and when should each run?
 
 Tools
 - Tracker: which one, and can I add board columns? Does it send webhooks?
-- Code host and CI: which ones? Can CI run our full test suite on a pushed branch?
+- Code host and CI: which ones? Can CI run our full test suite on a pushed branch? What's its API rate limit, and
+  can the console read through its own read-only app identity so its polling doesn't share people's budget?
 - Error tracker and team chat: which ones, and should agents read them?
 - Agent runtime: which coding agent and SDK? Can it be driven programmatically with streaming input (steer,
   interrupt, approve tools)? How is it billed (subscription or API key), and what do the provider's current terms
@@ -62,7 +65,9 @@ check fails, stop and tell me. Don't work around it.
 Rules while building
 - The console's code does all tracker writes for a job's own ticket. Agents report one structured outcome.
 - The console, not an agent, reads CI. Reviewers report their own verdicts. Agents never merge; the console merges
-  only under the approver's policy in code, and auto-merge stays off for every repo until I turn it on.
+  only when the stop rules in code and the approver both allow it. Until I've read the approver's verdicts for a
+  while and said so, it merges nothing on its own.
+- A code-host rate limit or outage makes a step wait and retry, never fail or read as "no PRs".
 - Every job runs in its own fresh sandbox. Agents never run on the console's host, next to its secrets.
 - No secret is written to a sandbox's disk or put on a command line.
 - Sandboxes hold no production credentials. Production is reached only through console tools, and each call

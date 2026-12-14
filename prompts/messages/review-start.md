@@ -11,4 +11,4 @@ PRs to review:
 {{prs}}
 SHA: {{sha}}
 
-Wait until every reviewer has returned, then end your turn with one line. Don't review it yourself, don't call report_outcome, and don't summarise or change their verdicts; each reports straight to the console.
+They run in the background: once they're started, end your turn with one line; each one's result wakes you. When every reviewer has returned, end your turn with one line. Don't review it yourself, don't call report_outcome, and don't summarise or change their verdicts; each reports straight to the console.
